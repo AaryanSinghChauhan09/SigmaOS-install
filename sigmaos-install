@@ -1,0 +1,674 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# sigmaos-install: SigmaOS installer — Btrfs + selectable session/bootloader/kernel/DM/shell/theme.
+# DEFENSIVE SAFETY: defaults to DRY_RUN. A real install requires BOTH
+# --destructive AND --confirm-disk <DEV>, run as root.
+set -euo pipefail
+
+DRY_RUN=1
+DESTRUCTIVE_AUTH=0
+CONFIRM_DISK_MATCH=""
+TARGET_DEV=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -d|--dry-run)      DRY_RUN=1; shift ;;
+        --destructive)     DESTRUCTIVE_AUTH=1; shift ;;
+        --confirm-disk)    CONFIRM_DISK_MATCH="${2:-}"; shift 2 ;;
+        -h|--help)
+            echo "Usage: $(basename "$0") [OPTIONS] [DEVICE]"
+            echo "  -d, --dry-run          Simulate only (DEFAULT — writes nothing)"
+            echo "  --destructive          Allow destructive partitioning"
+            echo "  --confirm-disk DEV     Must equal the target disk to proceed"
+            echo ""
+            echo "Component selection (single-select on a real VT; env overrides for automation):"
+            echo "  SIGMAOS_SESSION    hyprland | sway | i3 | plasma   (default hyprland)"
+            echo "  SIGMAOS_BOOTLOADER grub | systemd-boot            (default grub)"
+            echo "  SIGMAOS_KERNEL     linux | linux-lts | linux-zen | linux-hardened (default linux)"
+            echo "  SIGMAOS_SHELL      bash | zsh | fish               (default bash)"
+            echo "  SIGMAOS_THEME      tokyo-night | catppuccin | gruvbox (waybar sessions)"
+            echo "  SIGMAOS_DM         none | sddm   (console sessions; plasma always uses sddm)"
+            echo "  SIGMAOS_NONINTERACTIVE=1   skip all menus (use env/defaults)"
+            echo "  Init=systemd and package manager=pacman are fixed."
+            exit 0 ;;
+        *) [[ -z "$TARGET_DEV" ]] && TARGET_DEV="$1"; shift ;;
+    esac
+done
+
+echo "=========================================================="
+echo "  SigmaOS Installer — Btrfs + selectable desktop stack"
+echo "=========================================================="
+
+if [[ -z "$TARGET_DEV" ]]; then
+    echo "Available storage devices:"
+    lsblk -dpno NAME,SIZE,MODEL 2>/dev/null | grep -v "loop" || true
+    read -rp "Target disk (e.g. /dev/vda): " TARGET_DEV
+fi
+[[ -n "$TARGET_DEV" && -b "$TARGET_DEV" ]] || { echo "Error: '$TARGET_DEV' is not a block device." >&2; exit 1; }
+
+# Refuse to touch the disk hosting the live/active root.
+ACTIVE_ROOT_SRC="$(findmnt -no SOURCE / 2>/dev/null || true)"
+ACTIVE_ROOT_DISK="$(lsblk -no PKNAME "$ACTIVE_ROOT_SRC" 2>/dev/null || true)"
+ACTIVE_ROOT_DISK="${ACTIVE_ROOT_DISK:+/dev/$ACTIVE_ROOT_DISK}"
+if [[ -n "$ACTIVE_ROOT_DISK" && "$TARGET_DEV" == "$ACTIVE_ROOT_DISK" ]]; then
+    echo "FATAL: $TARGET_DEV hosts the running system root. Refusing." >&2; exit 1
+fi
+# Refuse if any partition on the target is mounted.
+if findmnt -rn -S "$TARGET_DEV"* >/dev/null 2>&1 || grep -qs "^$TARGET_DEV" /proc/mounts; then
+    echo "FATAL: partitions on $TARGET_DEV are mounted. Unmount first." >&2; exit 1
+fi
+
+if [[ $DESTRUCTIVE_AUTH -eq 1 && "$CONFIRM_DISK_MATCH" == "$TARGET_DEV" ]]; then
+    DRY_RUN=0
+fi
+
+# --- Component selection -----------------------------------------------------
+# Single-select per subsystem. Only options backed by real Arch packages
+# are offered; init (systemd) and package manager (pacman) are fixed by
+# the distribution design and intentionally not selectable.
+choose() { # $1=prompt, $2..=options -> sets SELECT_IDX/SELECT_TXT
+    local prompt="$1"; shift
+    echo "$prompt"
+    select SELECT_TXT in "$@"; do
+        [[ -n "$SELECT_TXT" ]] && { SELECT_IDX=$REPLY; return 0; }
+        echo "Invalid selection."
+    done
+}
+
+# Non-interactive defaults (env-overridable for automation/e2e).
+SESSION_CHOICE="${SIGMAOS_SESSION:-hyprland}"
+BOOTLOADER_CHOICE="${SIGMAOS_BOOTLOADER:-grub}"
+KERNEL_CHOICE="${SIGMAOS_KERNEL:-linux}"
+SHELL_CHOICE="${SIGMAOS_SHELL:-bash}"
+THEME_CHOICE="${SIGMAOS_THEME:-tokyo-night}"
+# Display manager for console sessions: "none" = tty1 autologin (one-step
+# desktop, the Omarchy-style default); "sddm" = graphical login screen.
+# Plasma always uses SDDM regardless of this setting.
+DM_CHOICE="${SIGMAOS_DM:-none}"
+# Only prompt on a real VT — serial consoles (ttyS*) are automation/e2e
+# and must never block on select menus; dry-run is a non-interactive
+# preview. SIGMAOS_NONINTERACTIVE=1 forces defaults anywhere.
+TTY_DEV="$(tty 2>/dev/null || true)"
+if [[ $DRY_RUN -eq 0 && -n "$TTY_DEV" && "$TTY_DEV" != /dev/ttyS* \
+      && -z "${SIGMAOS_NONINTERACTIVE:-}" ]]; then
+    choose "Desktop session (DE/WM + display server):" \
+        "hyprland — Hyprland (Wayland, default)" \
+        "sway     — Sway (Wayland, i3-compatible)" \
+        "i3       — i3 (X11)" \
+        "plasma   — KDE Plasma (Wayland)"
+    SESSION_CHOICE="$(echo "$SELECT_TXT" | awk '{print $1}')"
+    choose "Bootloader:" \
+        "grub        — GRUB (default)" \
+        "systemd-boot — systemd-boot (matches live ISO)"
+    BOOTLOADER_CHOICE="$(echo "$SELECT_TXT" | awk '{print $1}')"
+    choose "Kernel:" \
+        "linux         — linux (Arch default, mainline)" \
+        "linux-lts     — linux-lts (long-term support)" \
+        "linux-zen     — linux-zen (performance-oriented)" \
+        "linux-hardened — linux-hardened (hardened usercopy)"
+    KERNEL_CHOICE="$(echo "$SELECT_TXT" | awk '{print $1}')"
+    # Display manager only applies to console sessions; Plasma brings SDDM.
+    case "$SESSION_CHOICE" in
+        hyprland|sway|i3)
+            choose "Display manager / login:" \
+                "none — boot straight to desktop (autologin, default)" \
+                "sddm — SDDM graphical login screen"
+            DM_CHOICE="$(echo "$SELECT_TXT" | awk '{print $1}')" ;;
+    esac
+    choose "Login shell / dotfile set:" \
+        "bash — bash + starship (default)" \
+        "zsh  — zsh + starship" \
+        "fish — fish + starship"
+    SHELL_CHOICE="$(echo "$SELECT_TXT" | awk '{print $1}')"
+    # Theme choice applies to the waybar-based sessions (hyprland/sway);
+    # i3/plasma have their own styling.
+    case "$SESSION_CHOICE" in
+        hyprland|sway)
+            choose "Color theme:" \
+                "tokyo-night — Tokyo Night (default)" \
+                "catppuccin  — Catppuccin" \
+                "gruvbox     — Gruvbox"
+            THEME_CHOICE="$(echo "$SELECT_TXT" | awk '{print $1}')" ;;
+    esac
+fi
+
+# Kernel → package + boot-artifact names. Each Arch kernel package ships its
+# own /boot/vmlinuz-<flavor>, initramfs-<flavor>.img and mkinitcpio preset;
+# these names must match what pacstrap + mkinitcpio -P produce.
+case "$KERNEL_CHOICE" in
+    linux)          K_PKG="linux";           K_HEADERS="linux-headers";           K_VMLINUZ="vmlinuz-linux";          K_INITRD="initramfs-linux.img";          K_PRESET="linux" ;;
+    linux-lts)      K_PKG="linux-lts";       K_HEADERS="linux-lts-headers";       K_VMLINUZ="vmlinuz-linux-lts";      K_INITRD="initramfs-linux-lts.img";      K_PRESET="linux-lts" ;;
+    linux-zen)      K_PKG="linux-zen";       K_HEADERS="linux-zen-headers";       K_VMLINUZ="vmlinuz-linux-zen";      K_INITRD="initramfs-linux-zen.img";      K_PRESET="linux-zen" ;;
+    linux-hardened) K_PKG="linux-hardened";  K_HEADERS="linux-hardened-headers";  K_VMLINUZ="vmlinuz-linux-hardened"; K_INITRD="initramfs-linux-hardened.img"; K_PRESET="linux-hardened" ;;
+    *) echo "Error: unknown kernel '$KERNEL_CHOICE'" >&2; exit 1 ;;
+esac
+
+# Base set: always installed regardless of session/bootloader/shell.
+BASE_PKGS="base base-devel $K_PKG linux-firmware $K_HEADERS intel-ucode amd-ucode \
+systemd systemd-sysvcompat sudo btrfs-progs e2fsprogs dosfstools xfsprogs ntfs-3g \
+exfatprogs parted smartmontools efibootmgr grub os-prober gptfdisk \
+pacman-contrib arch-install-scripts sbctl \
+xdg-utils xdg-user-dirs \
+noto-fonts ttf-jetbrains-mono ttf-font-awesome papirus-icon-theme adw-gtk-theme \
+gnome-themes-extra qt5ct qt6ct kvantum nwg-look \
+thunar thunar-volman thunar-archive-plugin file-roller p7zip unzip zip tar gzip bzip2 xz zstd \
+gvfs gvfs-mtp gvfs-smb gvfs-afc \
+neovim bash zsh fish starship tmux lazygit \
+btop htop fastfetch tree fzf ripgrep fd bat jq eza zoxide duf procs dust \
+hyperfine gping doggo sd python python-pip \
+accountsservice upower power-profiles-daemon \
+gamemode mangohud mesa vulkan-icd-loader lib32-mesa lib32-vulkan-icd-loader \
+chromium tpm2-tools \
+networkmanager network-manager-applet nm-connection-editor iwd wpa_supplicant wireless_tools bluez bluez-utils blueman \
+curl wget git openssh rsync \
+alsa-utils apparmor audit bash-completion man-db man-pages which reflector \
+noto-fonts-cjk noto-fonts-emoji ttf-jetbrains-mono-nerd rust"
+
+# Per-session package sets (display server is implied by the session).
+case "$SESSION_CHOICE" in
+    hyprland)
+        SESSION_NAME="Hyprland"; DS_NAME="Wayland"
+        SESSION_PKGS="hyprland hyprpaper hypridle hyprlock waybar foot rofi-wayland dunst \
+grim slurp swappy wl-clipboard cliphist wtype \
+xdg-desktop-portal-hyprland xdg-desktop-portal-gtk xdg-desktop-portal-wlr \
+xorg-xwayland polkit-gnome brightnessctl playerctl \
+kanshi wlr-randr hyprsunset hyprpicker wayvnc wf-recorder kooha \
+pipewire pipewire-pulse pipewire-alsa pipewire-jack wireplumber pavucontrol \
+mpv imv mesa-utils libva-utils hyprshot"
+        ;;
+    sway)
+        SESSION_NAME="Sway"; DS_NAME="Wayland"
+        SESSION_PKGS="sway swaybg waybar foot wofi dunst \
+grim slurp wl-clipboard wtype \
+xdg-desktop-portal-wlr xdg-desktop-portal-gtk \
+xorg-xwayland polkit-gnome brightnessctl playerctl \
+pipewire pipewire-pulse pipewire-alsa pipewire-jack wireplumber pavucontrol \
+mpv imv mesa-utils libva-utils"
+        ;;
+    i3)
+        SESSION_NAME="i3"; DS_NAME="X11"
+        SESSION_PKGS="i3 i3status i3blocks dmenu rofi polkit-gnome \
+xorg-server xorg-xinit xorg-xrandr xorg-xbacklight nitrogen st \
+alacritty scrot maim pipewire pipewire-pulse pipewire-alsa wireplumber pavucontrol \
+mpv imv mesa-utils libva-utils"
+        ;;
+    plasma)
+        SESSION_NAME="KDE Plasma"; DS_NAME="Wayland"
+        SESSION_PKGS="plasma-meta plasma-workspace plasma-desktop sddm \
+kde-gtk-config kvantum breeze-icons qt5ct qt6ct \
+dolphin konsole kate ark gwenview okular spectacle \
+pipewire pipewire-pulse pipewire-alsa wireplumber pavucontrol \
+mpv imv mesa-utils libva-utils xorg-xwayland"
+        ;;
+    *) echo "Error: unknown session '$SESSION_CHOICE'" >&2; exit 1 ;;
+esac
+
+case "$BOOTLOADER_CHOICE" in
+    grub)          BOOTLOADER="GRUB" ;;
+    systemd-boot)  BOOTLOADER="systemd-boot" ;;
+    *) echo "Error: unknown bootloader '$BOOTLOADER_CHOICE'" >&2; exit 1 ;;
+esac
+
+SHELL_NAME="${SHELL_CHOICE}"
+case "$THEME_CHOICE" in
+    tokyo-night|catppuccin|gruvbox) ;;
+    *) echo "Error: unknown theme '$THEME_CHOICE'" >&2; exit 1 ;;
+esac
+
+# Display manager resolution: Plasma always uses SDDM; console sessions honor
+# DM_CHOICE (none = tty autologin, sddm = greeter). sddm is added to the
+# package set when a console session selects it.
+case "$SESSION_CHOICE" in
+    plasma) DM_CHOICE="sddm" ;;
+esac
+case "$DM_CHOICE" in
+    none|sddm) ;;
+    *) echo "Error: unknown display manager '$DM_CHOICE'" >&2; exit 1 ;;
+esac
+if [ "$SESSION_CHOICE" != "plasma" ] && [ "$DM_CHOICE" = "sddm" ]; then
+    PKGS_SDDM=" sddm"
+else
+    PKGS_SDDM=""
+fi
+PKGS="$BASE_PKGS $SESSION_PKGS$PKGS_SDDM"
+
+echo "[select] session=$SESSION_NAME ds=$DS_NAME bootloader=$BOOTLOADER kernel=$KERNEL_CHOICE dm=$DM_CHOICE shell=$SHELL_NAME theme=$THEME_CHOICE"
+
+if [[ $DRY_RUN -eq 1 ]]; then
+    cat <<EOF
+[WARN] DRY RUN — nothing will be written.
+[PLAN] Disk:        $TARGET_DEV
+[PLAN]   p1: 1 GiB  FAT32   -> /boot   (EFI System Partition)
+[PLAN]   p2: rest   Btrfs   -> /       subvols: @ @home @snapshots @var_log @var_tmp
+[PLAN] FS:          btrfs compress=zstd:3,noatime (+ SSD optimizations if detected)
+[PLAN] Bootloader:  $BOOTLOADER
+[PLAN] Kernel:      $KERNEL_CHOICE
+[PLAN] Session:     $SESSION_NAME (display server: $DS_NAME)
+[PLAN] Login:       $([ "$DM_CHOICE" = sddm ] && echo "SDDM greeter" || echo "tty1 autologin")
+[PLAN] Shell:       $SHELL_NAME
+[PLAN] Theme:       $THEME_CHOICE
+[PLAN] Init:        systemd (fixed — package manager: pacman, fixed)
+[PLAN] Packages:    desktop-parity set (see pacstrap below)
+To execute: sigmaos-install --destructive --confirm-disk $TARGET_DEV
+EOF
+    exit 0
+fi
+
+[[ $EUID -eq 0 ]] || { echo "Error: destructive install must run as root." >&2; exit 1; }
+
+MNT=/mnt/sigmaos-target
+
+
+echo "[1/9] Partitioning $TARGET_DEV (GPT)..."
+sgdisk --zap-all "$TARGET_DEV"
+sgdisk -n 1:0:+1024M -t 1:ef00 -c 1:SIGMAOS_EFI "$TARGET_DEV"
+sgdisk -n 2:0:0      -t 2:8300 -c 2:SIGMAOS_ROOT "$TARGET_DEV"
+[[ "$TARGET_DEV" =~ [0-9]$ ]] && { P_EFI="${TARGET_DEV}p1"; P_ROOT="${TARGET_DEV}p2"; } \
+                             || { P_EFI="${TARGET_DEV}1";  P_ROOT="${TARGET_DEV}2"; }
+
+# Force the kernel to re-read the partition table — sgdisk's BLKRRPART can
+# silently fail on loop devices and busy disks, leaving p1/p2 nodes absent.
+partprobe "$TARGET_DEV" 2>/dev/null || blockdev --rereadpt "$TARGET_DEV" 2>/dev/null || true
+udevadm settle --timeout=10 2>/dev/null || true
+for _ in $(seq 1 50); do
+    [[ -b "$P_EFI" && -b "$P_ROOT" ]] && break
+    sleep 0.2
+done
+[[ -b "$P_EFI" && -b "$P_ROOT" ]] || { echo "FATAL: partition nodes $P_EFI/$P_ROOT did not appear." >&2; exit 1; }
+
+echo "[2/9] Formatting partitions..."
+mkfs.vfat -F32 -n SIGMAOS_EFI "$P_EFI"
+mkfs.btrfs -f -L SIGMAOS_ROOT "$P_ROOT"
+
+echo "[3/9] Creating Btrfs subvolumes..."
+mkdir -p "$MNT"
+mount "$P_ROOT" "$MNT"
+for sv in @ @home @snapshots @var_log @var_tmp; do btrfs subvolume create "$MNT/$sv"; done
+umount "$MNT"
+
+echo "[4/9] Mounting subvolumes..."
+# Detect SSD for optimal mount options
+SSD_OPTS=""
+if grep -q '^0$' "/sys/block/$(basename "$TARGET_DEV")/queue/rotational" 2>/dev/null; then
+    SSD_OPTS=",ssd,discard=async"
+    echo "[INFO] SSD detected: enabling ssd,discard=async options"
+fi
+ROOT_OPTS="noatime,compress=zstd:3${SSD_OPTS}"
+mount -o ${ROOT_OPTS},subvol=@         "$P_ROOT" "$MNT"
+mkdir -p "$MNT"/{boot,home,.snapshots,var/log,var/tmp}
+mount -o ${ROOT_OPTS},subvol=@home      "$P_ROOT" "$MNT/home"
+mount -o ${ROOT_OPTS},subvol=@snapshots "$P_ROOT" "$MNT/.snapshots"
+mount -o ${ROOT_OPTS},subvol=@var_log   "$P_ROOT" "$MNT/var/log"
+mount -o ${ROOT_OPTS},subvol=@var_tmp  "$P_ROOT" "$MNT/var/tmp"
+mount "$P_EFI" "$MNT/boot"
+
+echo "[5/9] Writing fstab..."
+mkdir -p "$MNT/etc"
+# Write fstab with SSD options if detected
+if [[ -n "$SSD_OPTS" ]]; then
+    cat > "$MNT/etc/fstab" <<EOF
+LABEL=SIGMAOS_ROOT  /            btrfs  rw,noatime,compress=zstd:3${SSD_OPTS},subvol=@          0 0
+LABEL=SIGMAOS_ROOT  /home        btrfs  rw,noatime,compress=zstd:3${SSD_OPTS},subvol=@home      0 0
+LABEL=SIGMAOS_ROOT  /.snapshots  btrfs  rw,noatime,compress=zstd:3${SSD_OPTS},subvol=@snapshots 0 0
+LABEL=SIGMAOS_ROOT  /var/log     btrfs  rw,noatime,compress=zstd:3${SSD_OPTS},subvol=@var_log   0 0
+LABEL=SIGMAOS_ROOT  /var/tmp     btrfs  rw,noatime,compress=zstd:3${SSD_OPTS},subvol=@var_tmp  0 0
+LABEL=SIGMAOS_EFI   /boot        vfat   rw,relatime,fmask=0022,dmask=0022            0 2
+EOF
+else
+    cat > "$MNT/etc/fstab" <<'EOF'
+LABEL=SIGMAOS_ROOT  /            btrfs  rw,noatime,compress=zstd:3,subvol=@          0 0
+LABEL=SIGMAOS_ROOT  /home        btrfs  rw,noatime,compress=zstd:3,subvol=@home      0 0
+LABEL=SIGMAOS_ROOT  /.snapshots  btrfs  rw,noatime,compress=zstd:3,subvol=@snapshots 0 0
+LABEL=SIGMAOS_ROOT  /var/log     btrfs  rw,noatime,compress=zstd:3,subvol=@var_log   0 0
+LABEL=SIGMAOS_ROOT  /var/tmp     btrfs  rw,noatime,compress=zstd:3,subvol=@var_tmp  0 0
+LABEL=SIGMAOS_EFI   /boot        vfat   rw,relatime,fmask=0022,dmask=0022            0 2
+EOF
+fi
+
+echo "[6/9] Installing system with pacstrap (desktop-parity package set)..."
+# Refresh the mirrorlist before pacstrap: pacman has no per-package mirror
+# failover, so one slow/stalled mirror drags the whole ~800-package
+# transaction down to KiB/s. reflector measures real download rates and
+# keeps only the fastest mirrors; on failure the shipped list stays.
+if command -v reflector >/dev/null 2>&1; then
+    if reflector --latest 20 --sort rate --save /etc/pacman.d/mirrorlist >/dev/null 2>&1 \
+        && [[ -s /etc/pacman.d/mirrorlist ]]; then
+        echo "[6/9] mirrorlist refreshed via reflector ($(grep -c '^Server' /etc/pacman.d/mirrorlist) mirrors)"
+    else
+        echo "[6/9] reflector failed — keeping shipped mirrorlist"
+    fi
+fi
+# Ensure the target has a usable pacman keyring before pacstrap verifies
+# package signatures. pacstrap only copies /etc/pacman.d/gnupg when it
+# exists on the live system; if it is missing, pacman aborts the whole
+# transaction with "keyring is not writable" after downloading every
+# package. Seed from the live keyring when populated, else import the
+# archlinux-keyring package's shipped keys (offline, no keyserver).
+GNUPG_T="$MNT/etc/pacman.d/gnupg"
+mkdir -p "$GNUPG_T"
+if [ -s /etc/pacman.d/gnupg/pubring.kbx ] || [ -s /etc/pacman.d/gnupg/pubring.gpg ]; then
+    cp -a /etc/pacman.d/gnupg/. "$GNUPG_T/"
+elif command -v pacman-key >/dev/null 2>&1; then
+    pacman-key --gpgdir "$GNUPG_T" --init >/dev/null 2>&1 || true
+    pacman-key --gpgdir "$GNUPG_T" --populate archlinux >/dev/null 2>&1 || true
+fi
+chmod 700 "$GNUPG_T" 2>/dev/null || true
+
+# pacman has no per-package mirror failover: one stalled mirror aborts the
+# whole transaction. Retry a few times, refreshing the package lists so a
+# different mirror may be picked on each attempt.
+for attempt in 1 2 3; do
+    if pacstrap "$MNT" $PKGS; then
+        break
+    fi
+    if [[ $attempt -eq 3 ]]; then
+        echo "Error: pacstrap failed after 3 attempts (network/mirror issue?)." >&2
+        echo "Try again with a better connection, or install manually via the Arch wiki." >&2
+        exit 1
+    fi
+    echo "[6/9] pacstrap attempt $attempt failed — retrying in 10s..."
+    sleep 10
+    pacman -Syy --noconfirm >/dev/null 2>&1 || true
+done
+
+# Strip the build-time IgnorePkg pin that would otherwise leak into the
+# installed system and block openssl updates.
+sed -i '/^IgnorePkg/d' "$MNT/etc/pacman.conf" 2>/dev/null || true
+# Slow links stall pacman's default 10s download timeout mid-transaction;
+# disabling it lets slow-but-alive mirrors finish instead of aborting.
+grep -q '^DisableDownloadTimeout' "$MNT/etc/pacman.conf" 2>/dev/null || \
+    sed -i '/^\[options\]/a DisableDownloadTimeout' "$MNT/etc/pacman.conf" 2>/dev/null || true
+# Ensure a sane mirrorlist exists in the target.
+[[ -s "$MNT/etc/pacman.d/mirrorlist" ]] || echo 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' > "$MNT/etc/pacman.d/mirrorlist"
+
+# Carry the SigmaOS desktop skeleton (Hyprland config, wallpaper, shell
+# profile, starship prompt) into the installed system so new users get the
+# branded desktop. /etc/skel/. already contains package-provided files;
+# cp -a merges ours on top.
+mkdir -p "$MNT/etc/skel"
+cp -a /etc/skel/. "$MNT/etc/skel/" 2>/dev/null || true
+
+# Carry the SigmaOS user-space tools so the installed system keeps
+# sigmaos-update / sigmaos-snapshot / sigmaos-secureboot / provisioning,
+# plus the theme switcher, AUR helper, mirror picker and welcome screen.
+mkdir -p "$MNT/usr/local/bin"
+for tool in sigmaos-update sigmaos-snapshot sigmaos-secureboot sigmaos-provision-owner \
+            sigmaos-install sigmaos-doctor sigmaos-theme sigmaos-theme-picker \
+            sigma-aur sigmaos-yay sigmaos-flatpak sigmaos-luks sigmaos-tpm \
+            sigmaos-bootctl sigmaos-reflector sigmaos-welcome choose-mirror Installation_guide; do
+    [[ -x "/usr/local/bin/$tool" ]] && cp -a "/usr/local/bin/$tool" "$MNT/usr/local/bin/"
+done
+# Ship the shared SigmaOS data — color themes and per-session configs that
+# sigmaos-theme and the desktop sessions read at runtime.
+[[ -d /usr/share/sigmaos ]] && cp -a /usr/share/sigmaos "$MNT/usr/share/"
+# sigmaos-update.service/.timer expect the tool; ship the units and enable
+# the weekly timer.
+for unit in sigmaos-update.service sigmaos-update.timer sigmaos-provision-owner.service; do
+    [[ -f "/usr/lib/systemd/system/$unit" ]] && \
+        cp -a "/usr/lib/systemd/system/$unit" "$MNT/usr/lib/systemd/system/"
+done
+mkdir -p "$MNT/etc/systemd/system/timers.target.wants"
+[[ -f "$MNT/usr/lib/systemd/system/sigmaos-update.timer" ]] && \
+    ln -sf /usr/lib/systemd/system/sigmaos-update.timer \
+        "$MNT/etc/systemd/system/timers.target.wants/sigmaos-update.timer"
+
+# Daily security-update timer (sigmaos-auto-update) — the live ISO ships it
+# under /etc/systemd/system; carry it into the installed system and enable.
+for unit in sigmaos-auto-update.service sigmaos-auto-update.timer; do
+    [[ -f "/etc/systemd/system/$unit" ]] && \
+        cp -a "/etc/systemd/system/$unit" "$MNT/usr/lib/systemd/system/"
+done
+[[ -f "$MNT/usr/lib/systemd/system/sigmaos-auto-update.timer" ]] && \
+    ln -sf /usr/lib/systemd/system/sigmaos-auto-update.timer \
+        "$MNT/etc/systemd/system/timers.target.wants/sigmaos-auto-update.timer"
+
+# Kernel hardening sysctls (dmesg/kptr restrict, ptrace scope, symlink and
+# BPF protections) — shipped as-is; modules_disabled stays 0 so DKMS and
+# out-of-tree modules keep working on the installed desktop.
+mkdir -p "$MNT/etc/sysctl.d"
+[[ -f /etc/sysctl.d/99-sigmaos-hardening.conf ]] && \
+    cp -a /etc/sysctl.d/99-sigmaos-hardening.conf "$MNT/etc/sysctl.d/"
+
+# Performance-optimized makepkg.conf (x86-64-v3, -O3, full RELRO, LTO,
+# zstd-19) so AUR builds via sigma-aur match the ISO's build posture.
+[[ -f /etc/makepkg.conf ]] && cp -a /etc/makepkg.conf "$MNT/etc/makepkg.conf"
+
+# Ship the SigmaOS pacman hooks (snapshots, cache prune, dotfile refresh)
+# and sudoers drop-in so package transactions stay protected.
+mkdir -p "$MNT/etc/pacman.d/hooks" "$MNT/etc/sudoers.d"
+for hook in /etc/pacman.d/hooks/*sigmaos*.hook /etc/pacman.d/hooks/clean_package_cache.hook; do
+    [[ -f "$hook" ]] && cp -a "$hook" "$MNT/etc/pacman.d/hooks/"
+done
+[[ -f /etc/sudoers.d/wheel ]] && cp -a /etc/sudoers.d/wheel "$MNT/etc/sudoers.d/"
+
+echo "[7/9] Configuring bootloader ($BOOTLOADER) + initramfs..."
+# Kernel artifact names are consumed inside the single-quoted arch-chroot
+# shells below; export so the inner bash inherits them.
+export K_VMLINUZ K_INITRD K_PRESET
+if [[ "$BOOTLOADER_CHOICE" == "systemd-boot" ]]; then
+    arch-chroot "$MNT" bash -c '
+        set -e
+        [[ -e "/boot/$K_VMLINUZ" ]] || cp /usr/lib/modules/*/vmlinuz "/boot/$K_VMLINUZ"
+        if ! compgen -G "/etc/mkinitcpio.d/*.preset" >/dev/null; then
+            printf "PRESETS=(\"default\" \"fallback\")\n" > "/etc/mkinitcpio.d/$K_PRESET.preset"
+        fi
+        mkinitcpio -P
+        # systemd-boot on the ESP: fallback loader + loader.conf + entry.
+        mkdir -p /boot/EFI/BOOT /boot/loader/entries
+        cp /usr/lib/systemd/boot/efi/systemd-bootx64.efi /boot/EFI/BOOT/BOOTX64.EFI
+        cat > /boot/loader/loader.conf <<LDR
+        default sigmaos.conf
+timeout 3
+editor no
+LDR
+        cat > /boot/loader/entries/sigmaos.conf <<ENT
+        title   SigmaOS
+        linux   /$K_VMLINUZ
+        initrd  /$K_INITRD
+        options root=LABEL=SIGMAOS_ROOT rootflags=subvol=@ rw quiet splash
+ENT
+        bootctl install 2>/dev/null || true
+        systemctl enable NetworkManager bluetoothd apparmor fstrim.timer 2>/dev/null || true
+    '
+else
+arch-chroot "$MNT" bash -c '
+    set -e
+    # Ensure the kernel + initramfs exist, then build all presets.
+    [[ -e "/boot/$K_VMLINUZ" ]] || cp /usr/lib/modules/*/vmlinuz "/boot/$K_VMLINUZ"
+    # Newer kernel packaging has shipped without /etc/mkinitcpio.d/*.preset;
+    # mkinitcpio -P then aborts with "No presets found". Emit a preset
+    # ourselves when none exists — /etc/mkinitcpio.conf still supplies HOOKS.
+    if ! compgen -G "/etc/mkinitcpio.d/*.preset" >/dev/null; then
+        echo "[7/9] no mkinitcpio presets found — writing $K_PRESET.preset"
+        ls -la /etc/mkinitcpio.d/ || true
+        printf "PRESETS=(\"default\" \"fallback\")\n" > "/etc/mkinitcpio.d/$K_PRESET.preset"
+    fi
+    mkinitcpio -P
+    # Install GRUB for UEFI into the ESP mounted at /boot. Some VMs and
+    # containers lack efivarfs, so fall back to --no-nvram (files land on
+    # the ESP; firmware picks them up via the removable path or manual entry).
+    grub-install --target=x86_64-efi --efi-directory=/boot \
+        --bootloader-id=SigmaOS --recheck || \
+    grub-install --target=x86_64-efi --efi-directory=/boot \
+        --bootloader-id=SigmaOS --recheck --no-nvram
+    grub-mkconfig -o /boot/grub/grub.cfg
+    # Deploy the removable-media fallback loader \EFI\BOOT\BOOTX64.EFI.
+    # efibootmgr cannot register an NVRAM entry when efivarfs is absent
+    # (live env, some VMs/boards), and firmware without an entry only
+    # finds the fallback path — without it the disk is unbootable.
+    mkdir -p /boot/EFI/BOOT
+    for f in /boot/EFI/*/BOOTX64.EFI; do
+        [[ -f "$f" ]] && cp -f "$f" /boot/EFI/BOOT/BOOTX64.EFI && break
+    done
+    systemctl enable NetworkManager bluetoothd apparmor fstrim.timer 2>/dev/null || true
+'
+fi
+
+echo "[8/9] First-boot configuration..."
+read -rsp "Root password (leave empty to set later): " ROOT_PW || true
+echo
+# Pipe passwords via stdin — never embed them in the arch-chroot command
+# line where they would be visible in the process list.
+[[ -n "$ROOT_PW" ]] && printf 'root:%s\n' "$ROOT_PW" | arch-chroot "$MNT" chpasswd
+read -rp "Username for daily use [sigma]: " USERNAME
+USERNAME="${USERNAME:-sigma}"
+[[ "$USERNAME" =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo "Error: invalid username '$USERNAME'" >&2; exit 1; }
+# The user gets sudo — they MUST have a password or sudo can never
+# authenticate. Prompt twice and require a non-empty password.
+while :; do
+    read -rsp "Password for $USERNAME: " USER_PW; echo
+    [[ -n "$USER_PW" ]] || { echo "A password is required for sudo access." >&2; continue; }
+    read -rsp "Confirm password: " USER_PW2; echo
+    [[ "$USER_PW" == "$USER_PW2" ]] && break
+    echo "Passwords do not match — try again." >&2
+done
+arch-chroot "$MNT" bash -c "
+    useradd -m -G wheel,audio,video,storage,input -s /bin/$SHELL_CHOICE '$USERNAME' 2>/dev/null || true
+    echo '$USERNAME ALL=(ALL) ALL' > /etc/sudoers.d/$USERNAME
+    chmod 440 /etc/sudoers.d/$USERNAME
+    echo 'en_US.UTF-8 UTF-8' > /etc/locale.gen
+    locale-gen
+    localectl set-locale LANG=en_US.UTF-8 2>/dev/null || echo 'LANG=en_US.UTF-8' > /etc/locale.conf
+    echo 'sigmaos' > /etc/hostname
+    ln -sf /usr/share/zoneinfo/UTC /etc/localtime
+    timedatectl set-timezone UTC 2>/dev/null || true
+"
+printf '%s:%s\n' "$USERNAME" "$USER_PW" | arch-chroot "$MNT" chpasswd
+unset USER_PW USER_PW2 ROOT_PW
+
+# Apply the chosen theme. Hyprland gets the full hyprland.conf + waybar
+# stylesheet; Sway shares the waybar stylesheet; i3/Plasma use their own
+# toolkit theming and are left at stock colors.
+case "$SESSION_CHOICE" in
+    hyprland)
+        TDIR="/usr/share/sigmaos/themes/$THEME_CHOICE"
+        if [ -d "$TDIR" ]; then
+            mkdir -p "$MNT/home/$USERNAME/.config/hypr" "$MNT/home/$USERNAME/.config/waybar"
+            [ -f "$TDIR/hyprland.conf" ] && cp -a "$TDIR/hyprland.conf" "$MNT/home/$USERNAME/.config/hypr/hyprland.conf"
+            [ -f "$TDIR/style.css" ] && cp -a "$TDIR/style.css" "$MNT/home/$USERNAME/.config/waybar/style.css"
+            chown -R "$USERNAME:$USERNAME" "$MNT/home/$USERNAME/.config" 2>/dev/null || true
+            echo "[select] theme '$THEME_CHOICE' applied to $USERNAME"
+        fi ;;
+    sway)
+        TDIR="/usr/share/sigmaos/themes/$THEME_CHOICE"
+        mkdir -p "$MNT/home/$USERNAME/.config/waybar"
+        [ -f "$TDIR/style.css" ] && cp -a "$TDIR/style.css" "$MNT/home/$USERNAME/.config/waybar/style.css"
+        chown -R "$USERNAME:$USERNAME" "$MNT/home/$USERNAME/.config" 2>/dev/null || true
+        echo "[select] waybar theme '$THEME_CHOICE' applied to $USERNAME" ;;
+esac
+
+# Per-session .bash_profile: starship + environment + software-rendering
+# fallbacks (required for VMs/llvmpipe), then exec the chosen session on tty1.
+# Mirrors the live ISO's Hyprland profile so every session boots the same way.
+write_session_profile() {
+    # $1 = session binary/launcher, $2 = extra env exports (may be empty)
+    local bin="$1" extra="$2"
+    cat > "$MNT/home/$USERNAME/.bash_profile" <<EOF
+# SigmaOS session — boot straight to the desktop on tty1.
+# Falls back to a normal shell on SSH, other VTs, or if the session exits.
+[[ -f ~/.bashrc ]] && . ~/.bashrc
+
+if command -v starship >/dev/null 2>&1; then
+    eval "\$(starship init bash)"
+fi
+
+export EDITOR="\${EDITOR:-nvim}"
+export VISUAL="\${VISUAL:-nvim}"
+export TERMINAL="\${TERMINAL:-foot}"
+$extra
+
+if [ -z "\${SSH_TTY:-}" ] && [ -z "\${WAYLAND_DISPLAY:-}" ] && [ -z "\${DISPLAY:-}" ] && [ "\${XDG_VTNR:-}" = "1" ]; then
+    command -v $bin >/dev/null 2>&1 && exec $bin
+fi
+EOF
+    chown "$USERNAME:$USERNAME" "$MNT/home/$USERNAME/.bash_profile" 2>/dev/null || true
+}
+
+SWAY_ENV='export WLR_RENDERER="${WLR_RENDERER:-pixman}"
+export WLR_DRM_NO_ATOMIC="${WLR_DRM_NO_ATOMIC:-1}"
+export LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}"
+export GALLIUM_DRIVER="${GALLIUM_DRIVER:-llvmpipe}"'
+X11_ENV='export LIBGL_ALWAYS_SOFTWARE="${LIBGL_ALWAYS_SOFTWARE:-1}"
+export GALLIUM_DRIVER="${GALLIUM_DRIVER:-llvmpipe}"'
+
+# Session bring-up. Hyprland uses the skel profile/config shipped in the ISO;
+# the others get a profile plus minimal real configs under /usr/share/sigmaos.
+# Plasma needs no per-user files — KDE self-configures on first SDDM login.
+case "$SESSION_CHOICE" in
+    sway)
+        mkdir -p "$MNT/home/$USERNAME"
+        mkdir -p "$MNT/home/$USERNAME/.config/sway" "$MNT/home/$USERNAME/.config/waybar"
+        cp -a /usr/share/sigmaos/sessions/sway/config "$MNT/home/$USERNAME/.config/sway/config"
+        cp -a /usr/share/sigmaos/sessions/sway/waybar-config "$MNT/home/$USERNAME/.config/waybar/config"
+        write_session_profile sway "$SWAY_ENV"
+        ;;
+    i3)
+        mkdir -p "$MNT/home/$USERNAME"
+        printf 'exec i3\n' > "$MNT/home/$USERNAME/.xinitrc"
+        write_session_profile startx "$X11_ENV"
+        chown "$USERNAME:$USERNAME" "$MNT/home/$USERNAME/.xinitrc" 2>/dev/null || true
+        ;;
+esac
+
+# Software-rendering fallbacks for graphical sessions launched by a display
+# manager. SDDM does not read .bash_profile, so the env must live in
+# systemd's environment.d — this is what lets sway/i3/hyprland boot on
+# VMs/llvmpipe regardless of how the session is started.
+mkdir -p "$MNT/home/$USERNAME/.config/environment.d"
+case "$SESSION_CHOICE" in
+    hyprland|sway)
+        cat > "$MNT/home/$USERNAME/.config/environment.d/90-sigmaos.conf" <<'ENV'
+WLR_RENDERER=pixman
+WLR_DRM_NO_ATOMIC=1
+LIBGL_ALWAYS_SOFTWARE=1
+GALLIUM_DRIVER=llvmpipe
+ENV
+        ;;
+    *)
+        # i3 (X11) and Plasma (KWin — not wlroots, so no WLR_* vars).
+        cat > "$MNT/home/$USERNAME/.config/environment.d/90-sigmaos.conf" <<'ENV'
+LIBGL_ALWAYS_SOFTWARE=1
+GALLIUM_DRIVER=llvmpipe
+ENV
+        ;;
+esac
+chown -R "$USERNAME:$USERNAME" "$MNT/home/$USERNAME/.config/environment.d" 2>/dev/null || true
+
+# Display manager bring-up. SDDM is used by Plasma (always) and by console
+# sessions when selected; it auto-detects session .desktop files. Sway/i3/
+# Plasma ship their own via packages — only Hyprland needs one written.
+if [ "$DM_CHOICE" = "sddm" ]; then
+    arch-chroot "$MNT" systemctl enable sddm 2>/dev/null || true
+    if [ "$SESSION_CHOICE" = "hyprland" ]; then
+        mkdir -p "$MNT/usr/share/wayland-sessions"
+        cat > "$MNT/usr/share/wayland-sessions/sigmaos-hyprland.desktop" <<'DSK'
+[Desktop Entry]
+Name=SigmaOS Hyprland
+Comment=SigmaOS Sovereign Desktop — Hyprland Wayland Compositor
+Exec=Hyprland
+Type=Application
+Keywords=sigmaos;hyprland;wayland;tiling;
+DSK
+    fi
+fi
+
+# One-step desktop: autologin $USERNAME on tty1 only when no display manager
+# greets the boot (console sessions with DM=none). SDDM sessions and Plasma
+# are excluded — the greeter owns the login.
+if [ "$DM_CHOICE" = "none" ]; then
+    mkdir -p "$MNT/etc/systemd/system/getty@tty1.service.d"
+    cat > "$MNT/etc/systemd/system/getty@tty1.service.d/autologin.conf" <<EOF
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin $USERNAME --noclear %I \$TERM
+EOF
+fi
+
+echo "[9/9] Syncing and finishing..."
+sync
+arch-chroot "$MNT" true
+echo "=========================================================="
+echo "  SigmaOS installed on $TARGET_DEV"
+echo "  User: $USERNAME (sudo via /etc/sudoers.d)"
+echo "  Reboot and remove install media to boot SigmaOS."
+echo "=========================================================="

@@ -1,0 +1,30 @@
+# ---
+# schema: .sigmaos-component JSON schema
+# ---
+
+[component]
+name = "sigmaos-install"
+kind = "system_service"
+version = "1.0.0"
+format = "source"
+id = "sigmaos-install"
+license = "MIT"
+description = "SigmaOS installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme"
+
+[component.metadata]
+category = "sigmaos"
+branch = "main"
+docs = "github-wiki"
+
+[contract]
+provides = ["os_installation"]
+depends_on = []
+
+[maturity]
+status = "Stable"
+test_evidence = "Dry-run mode verified; --destructive path requires --confirm-disk"
+next_milestone = "Unattended/ZFS install profiles"
+
+[capabilities]
+contract_version = "1.0.0"
+principles = ["DRY", "KISS", "SOLID"]
