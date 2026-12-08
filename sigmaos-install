@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-or-later
 # sigmaos-install: SigmaOS installer — Btrfs + selectable session/bootloader/kernel/DM/shell/theme.
 # DEFENSIVE SAFETY: defaults to DRY_RUN. A real install requires BOTH
 # --destructive AND --confirm-disk <DEV>, run as root.
