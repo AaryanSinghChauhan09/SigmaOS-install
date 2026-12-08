@@ -8,7 +8,7 @@ kind = "system_service"
 version = "1.0.0"
 format = "source"
 id = "sigmaos-install"
-license = "MIT"
+license = "GPL-3.0-or-later"
 description = "SigmaOS installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme"
 
 [component.metadata]

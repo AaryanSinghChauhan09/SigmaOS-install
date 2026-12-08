@@ -20,7 +20,7 @@ bash -n sigmaos-install
 
 ## Rules
 
-- MIT license.
+- GPL-3.0-or-later license.
 - No hardcoded secrets — env vars or secret manager only.
 - Fail-fast errors; secure defaults (dry-run unless explicitly confirmed).
 - Component manifest: `COMPONENT.toml`. Interconnect: `tools-sigmaos.sh`.
