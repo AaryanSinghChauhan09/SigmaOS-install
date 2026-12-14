@@ -10,14 +10,14 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 - **Description:** SigmaOS installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme
 - **Implementation:** Shell tool(s): sigmaos-install
 - **Language:** shell · **Maturity:** Stable
-- **Tests:** no `tests/` dir · **CI workflows:** 1
-- **Last commit:** chore: align license metadata with GPL-3.0 LICENSE file (2026-12-08)
+- **Tests:** `tests/` present · **CI workflows:** 1
+- **Last commit:** test: add smoke tests (syntax, help output, unknown-command rejection) (2026-12-14)
 - **Working tree:** clean
 
 ## Connection status
 
 - **Origin:** https://github.com/AaryanSinghChauhan09/SigmaOS-install.git
-- **Unpushed commits:** 0
+- **Unpushed commits:** 3
 - **Registry:** declared in COMPONENTS.toml
 - **Interconnect:** `tools-sigmaos.sh` present
 - **Provides:** os_installation
