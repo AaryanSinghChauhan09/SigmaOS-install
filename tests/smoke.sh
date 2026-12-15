@@ -26,6 +26,11 @@ else
     FAIL=$((FAIL + 1))
 fi
 
+case "$out" in
+    *--encrypt*SIGMAOS_LUKS_PASSPHRASE*) echo "ok - --help documents LUKS2 encryption" ;;
+    *) echo "not ok - --help missing encryption docs"; FAIL=$((FAIL + 1)) ;;
+esac
+
 "$TOOL" __sigmaos_no_such_cmd__ >/dev/null 2>&1
 rc=$?
 if [ "$rc" -ne 0 ]; then

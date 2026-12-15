@@ -1,7 +1,8 @@
 # SigmaOS-install
 
 SigmaOS system installer — creates a Btrfs-based installation with
-selectable session, bootloader, kernel, display manager, and theme.
+selectable session, bootloader, kernel, display manager, theme, and
+optional LUKS2 full-disk encryption.
 
 - **Category:** System
 - **Language:** Bash
@@ -15,8 +16,15 @@ as root for a real install.
 ```sh
 sigmaos-install                      # dry-run preview (default)
 sigmaos-install --destructive --confirm-disk /dev/sdX /dev/sdX
+sigmaos-install --destructive --confirm-disk /dev/sdX --encrypt /dev/sdX
 sigmaos-install --help
 ```
+
+`--encrypt` (or `SIGMAOS_ENCRYPT=1`) places the root partition inside a
+LUKS2 container unlocked to `/dev/mapper/sigmaos_root`. Passphrases are
+prompted interactively, or supplied via `SIGMAOS_LUKS_PASSPHRASE` for
+noninteractive runs; the initramfs gets the `sd-encrypt` hook and
+`/etc/crypttab` so the disk unlocks at boot.
 
 ## Build & Test
 

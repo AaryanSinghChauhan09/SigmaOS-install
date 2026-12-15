@@ -15,11 +15,13 @@ while [[ $# -gt 0 ]]; do
         -d|--dry-run)      DRY_RUN=1; shift ;;
         --destructive)     DESTRUCTIVE_AUTH=1; shift ;;
         --confirm-disk)    CONFIRM_DISK_MATCH="${2:-}"; shift 2 ;;
+        --encrypt)         ENCRYPT_REQUEST=1; shift ;;
         -h|--help)
             echo "Usage: $(basename "$0") [OPTIONS] [DEVICE]"
             echo "  -d, --dry-run          Simulate only (DEFAULT — writes nothing)"
             echo "  --destructive          Allow destructive partitioning"
             echo "  --confirm-disk DEV     Must equal the target disk to proceed"
+            echo "  --encrypt              Encrypt root with LUKS2 (SIGMAOS_ENCRYPT=1 also works)"
             echo ""
             echo "Component selection (single-select on a real VT; env overrides for automation):"
             echo "  SIGMAOS_SESSION    hyprland | sway | i3 | plasma   (default hyprland)"
@@ -28,6 +30,8 @@ while [[ $# -gt 0 ]]; do
             echo "  SIGMAOS_SHELL      bash | zsh | fish               (default bash)"
             echo "  SIGMAOS_THEME      tokyo-night | catppuccin | gruvbox (waybar sessions)"
             echo "  SIGMAOS_DM         none | sddm   (console sessions; plasma always uses sddm)"
+            echo "  SIGMAOS_ENCRYPT    1 = LUKS2-encrypt the root partition"
+            echo "  SIGMAOS_LUKS_PASSPHRASE  passphrase for --encrypt (noninteractive only)"
             echo "  SIGMAOS_NONINTERACTIVE=1   skip all menus (use env/defaults)"
             echo "  Init=systemd and package manager=pacman are fixed."
             exit 0 ;;
@@ -85,6 +89,11 @@ THEME_CHOICE="${SIGMAOS_THEME:-tokyo-night}"
 # desktop, the SigmaOS-style default); "sddm" = graphical login screen.
 # Plasma always uses SDDM regardless of this setting.
 DM_CHOICE="${SIGMAOS_DM:-none}"
+# Disk encryption: --encrypt flag or SIGMAOS_ENCRYPT=1 requests LUKS2 on the
+# root partition; interactive installs can also pick it from the menu.
+ENCRYPT_REQUEST="${ENCRYPT_REQUEST:-${SIGMAOS_ENCRYPT:-0}}"
+ENCRYPTION="none"
+LUKS_MAPPER="sigmaos_root"
 # Only prompt on a real VT — serial consoles (ttyS*) are automation/e2e
 # and must never block on select menus; dry-run is a non-interactive
 # preview. SIGMAOS_NONINTERACTIVE=1 forces defaults anywhere.
@@ -130,6 +139,10 @@ if [[ $DRY_RUN -eq 0 && -n "$TTY_DEV" && "$TTY_DEV" != /dev/ttyS* \
                 "gruvbox     — Gruvbox"
             THEME_CHOICE="$(echo "$SELECT_TXT" | awk '{print $1}')" ;;
     esac
+    choose "Disk encryption:" \
+        "none  — no encryption (default)" \
+        "luks2 — LUKS2 full-disk encryption ( prompted for passphrase )"
+    [[ "$(echo "$SELECT_TXT" | awk '{print $1}')" == "luks2" ]] && ENCRYPT_REQUEST=1
 fi
 
 # Kernel → package + boot-artifact names. Each Arch kernel package ships its
@@ -231,15 +244,20 @@ else
     PKGS_SDDM=""
 fi
 PKGS="$BASE_PKGS $SESSION_PKGS$PKGS_SDDM"
+# cryptsetup is only needed when the root partition is LUKS2-encrypted.
+if [[ "$ENCRYPT_REQUEST" == "1" || "$ENCRYPT_REQUEST" == "true" || "$ENCRYPT_REQUEST" == "yes" ]]; then
+    ENCRYPTION="luks2"
+    PKGS="$PKGS cryptsetup"
+fi
 
-echo "[select] session=$SESSION_NAME ds=$DS_NAME bootloader=$BOOTLOADER kernel=$KERNEL_CHOICE dm=$DM_CHOICE shell=$SHELL_NAME theme=$THEME_CHOICE"
+echo "[select] session=$SESSION_NAME ds=$DS_NAME bootloader=$BOOTLOADER kernel=$KERNEL_CHOICE dm=$DM_CHOICE shell=$SHELL_NAME theme=$THEME_CHOICE encryption=$ENCRYPTION"
 
 if [[ $DRY_RUN -eq 1 ]]; then
     cat <<EOF
 [WARN] DRY RUN — nothing will be written.
 [PLAN] Disk:        $TARGET_DEV
 [PLAN]   p1: 1 GiB  FAT32   -> /boot   (EFI System Partition)
-[PLAN]   p2: rest   Btrfs   -> /       subvols: @ @home @snapshots @var_log @var_tmp
+[PLAN]   p2: rest   $([ "$ENCRYPTION" = luks2 ] && echo 'LUKS2→' || echo '')Btrfs   -> /       subvols: @ @home @snapshots @var_log @var_tmp
 [PLAN] FS:          btrfs compress=zstd:3,noatime (+ SSD optimizations if detected)
 [PLAN] Bootloader:  $BOOTLOADER
 [PLAN] Kernel:      $KERNEL_CHOICE
@@ -248,6 +266,7 @@ if [[ $DRY_RUN -eq 1 ]]; then
 [PLAN] Shell:       $SHELL_NAME
 [PLAN] Theme:       $THEME_CHOICE
 [PLAN] Init:        systemd (fixed — package manager: pacman, fixed)
+[PLAN] Encryption:  $([ "$ENCRYPTION" = luks2 ] && echo 'LUKS2 on p2 (mapper: '$LUKS_MAPPER')' || echo 'none')
 [PLAN] Packages:    desktop-parity set (see pacstrap below)
 To execute: sigmaos-install --destructive --confirm-disk $TARGET_DEV
 EOF
@@ -257,6 +276,29 @@ fi
 [[ $EUID -eq 0 ]] || { echo "Error: destructive install must run as root." >&2; exit 1; }
 
 MNT=/mnt/sigmaos-target
+
+# LUKS2 passphrase: collected before partitioning so luksFormat/open can run
+# non-interactively. Interactive runs prompt twice; automation supplies
+# SIGMAOS_LUKS_PASSPHRASE. Never echoed, never placed on a command line.
+LUKS_PW=""
+if [[ "$ENCRYPTION" == "luks2" ]]; then
+    if [[ -n "${SIGMAOS_LUKS_PASSPHRASE:-}" ]]; then
+        LUKS_PW="$SIGMAOS_LUKS_PASSPHRASE"
+    elif [[ -n "${SIGMAOS_NONINTERACTIVE:-}" || -z "$(tty 2>/dev/null || true)" || "$(tty 2>/dev/null)" == /dev/ttyS* ]]; then
+        echo "Error: --encrypt in noninteractive mode requires SIGMAOS_LUKS_PASSPHRASE." >&2
+        exit 1
+    else
+        while :; do
+            read -rsp "LUKS2 passphrase: " LUKS_PW; echo
+            [[ -n "$LUKS_PW" ]] || { echo "Passphrase cannot be empty." >&2; continue; }
+            read -rsp "Confirm passphrase: " LUKS_PW2; echo
+            [[ "$LUKS_PW" == "$LUKS_PW2" ]] && break
+            echo "Passphrases do not match — try again." >&2
+            LUKS_PW=""
+        done
+        unset LUKS_PW2
+    fi
+fi
 
 
 echo "[1/9] Partitioning $TARGET_DEV (GPT)..."
@@ -278,11 +320,28 @@ done
 
 echo "[2/9] Formatting partitions..."
 mkfs.vfat -F32 -n SIGMAOS_EFI "$P_EFI"
-mkfs.btrfs -f -L SIGMAOS_ROOT "$P_ROOT"
+
+# LUKS2 container on the root partition, unlocked to /dev/mapper/$LUKS_MAPPER.
+# The passphrase travels via stdin (--key-file -), never argv or a temp file.
+ROOT_DEV="$P_ROOT"
+if [[ "$ENCRYPTION" == "luks2" ]]; then
+    command -v cryptsetup >/dev/null 2>&1 || {
+        echo "Error: cryptsetup not found on install media." >&2; exit 1; }
+    echo "[2/9] Creating LUKS2 container on $P_ROOT..."
+    printf '%s' "$LUKS_PW" | cryptsetup luksFormat --type luks2 --batch-mode \
+        --key-file - "$P_ROOT"
+    printf '%s' "$LUKS_PW" | cryptsetup open --key-file - "$P_ROOT" "$LUKS_MAPPER"
+    unset LUKS_PW
+    ROOT_DEV="/dev/mapper/$LUKS_MAPPER"
+    LUKS_UUID="$(blkid -s UUID -o value "$P_ROOT")"
+    [[ -n "$LUKS_UUID" ]] || { echo "FATAL: could not read LUKS UUID." >&2; exit 1; }
+fi
+
+mkfs.btrfs -f -L SIGMAOS_ROOT "$ROOT_DEV"
 
 echo "[3/9] Creating Btrfs subvolumes..."
 mkdir -p "$MNT"
-mount "$P_ROOT" "$MNT"
+mount "$ROOT_DEV" "$MNT"
 for sv in @ @home @snapshots @var_log @var_tmp; do btrfs subvolume create "$MNT/$sv"; done
 umount "$MNT"
 
@@ -294,12 +353,12 @@ if grep -q '^0$' "/sys/block/$(basename "$TARGET_DEV")/queue/rotational" 2>/dev/
     echo "[INFO] SSD detected: enabling ssd,discard=async options"
 fi
 ROOT_OPTS="noatime,compress=zstd:3${SSD_OPTS}"
-mount -o ${ROOT_OPTS},subvol=@         "$P_ROOT" "$MNT"
+mount -o ${ROOT_OPTS},subvol=@         "$ROOT_DEV" "$MNT"
 mkdir -p "$MNT"/{boot,home,.snapshots,var/log,var/tmp}
-mount -o ${ROOT_OPTS},subvol=@home      "$P_ROOT" "$MNT/home"
-mount -o ${ROOT_OPTS},subvol=@snapshots "$P_ROOT" "$MNT/.snapshots"
-mount -o ${ROOT_OPTS},subvol=@var_log   "$P_ROOT" "$MNT/var/log"
-mount -o ${ROOT_OPTS},subvol=@var_tmp  "$P_ROOT" "$MNT/var/tmp"
+mount -o ${ROOT_OPTS},subvol=@home      "$ROOT_DEV" "$MNT/home"
+mount -o ${ROOT_OPTS},subvol=@snapshots "$ROOT_DEV" "$MNT/.snapshots"
+mount -o ${ROOT_OPTS},subvol=@var_log   "$ROOT_DEV" "$MNT/var/log"
+mount -o ${ROOT_OPTS},subvol=@var_tmp  "$ROOT_DEV" "$MNT/var/tmp"
 mount "$P_EFI" "$MNT/boot"
 
 echo "[5/9] Writing fstab..."
@@ -323,6 +382,12 @@ LABEL=SIGMAOS_ROOT  /var/log     btrfs  rw,noatime,compress=zstd:3,subvol=@var_l
 LABEL=SIGMAOS_ROOT  /var/tmp     btrfs  rw,noatime,compress=zstd:3,subvol=@var_tmp  0 0
 LABEL=SIGMAOS_EFI   /boot        vfat   rw,relatime,fmask=0022,dmask=0022            0 2
 EOF
+fi
+
+# LUKS2: crypttab drives both systemd-cryptsetup (boot) and sd-encrypt
+# (initramfs). `none` keyscript = passphrase prompt at boot.
+if [[ "$ENCRYPTION" == "luks2" ]]; then
+    printf '%s UUID=%s none\n' "$LUKS_MAPPER" "$LUKS_UUID" > "$MNT/etc/crypttab"
 fi
 
 echo "[6/9] Installing system with pacstrap (desktop-parity package set)..."
@@ -445,6 +510,21 @@ echo "[7/9] Configuring bootloader ($BOOTLOADER) + initramfs..."
 # Kernel artifact names are consumed inside the single-quoted arch-chroot
 # shells below; export so the inner bash inherits them.
 export K_VMLINUZ K_INITRD K_PRESET
+
+# Encrypted installs root on the unlocked device-mapper node, not the fs label.
+if [[ "$ENCRYPTION" == "luks2" ]]; then
+    ROOT_KERNEL_ARG="/dev/mapper/$LUKS_MAPPER"
+    # sd-encrypt lets the systemd initramfs unlock LUKS via /etc/crypttab.
+    # Insert it into the target's mkinitcpio HOOKS before `filesystems`.
+    if [[ -f "$MNT/etc/mkinitcpio.conf" ]] && ! grep -q 'sd-encrypt' "$MNT/etc/mkinitcpio.conf"; then
+        sed -i 's/^\(HOOKS=(.*\)filesystems\(.*)\)$/\1sd-encrypt filesystems\2/' "$MNT/etc/mkinitcpio.conf"
+        grep -q 'sd-encrypt' "$MNT/etc/mkinitcpio.conf" || \
+            sed -i 's/^HOOKS=(/HOOKS=(sd-encrypt /' "$MNT/etc/mkinitcpio.conf"
+    fi
+else
+    ROOT_KERNEL_ARG="LABEL=SIGMAOS_ROOT"
+fi
+export ROOT_KERNEL_ARG
 if [[ "$BOOTLOADER_CHOICE" == "systemd-boot" ]]; then
     arch-chroot "$MNT" bash -c '
         set -e
@@ -465,7 +545,7 @@ LDR
         title   SigmaOS
         linux   /$K_VMLINUZ
         initrd  /$K_INITRD
-        options root=LABEL=SIGMAOS_ROOT rootflags=subvol=@ rw quiet splash
+        options root=$ROOT_KERNEL_ARG rootflags=subvol=@ rw quiet splash
 ENT
         bootctl install 2>/dev/null || true
         systemctl enable NetworkManager bluetoothd apparmor fstrim.timer 2>/dev/null || true
