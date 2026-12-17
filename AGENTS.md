@@ -24,3 +24,7 @@ bash -n sigmaos-install
 - No hardcoded secrets — env vars or secret manager only.
 - Fail-fast errors; secure defaults (dry-run unless explicitly confirmed).
 - Component manifest: `COMPONENT.toml`. Interconnect: `tools-sigmaos.sh`.
+
+## Repository Skill
+
+- Read `.agents/skills/sigmaos-install-maintenance/SKILL.md` before changing code, tests, manifests, or documentation.
