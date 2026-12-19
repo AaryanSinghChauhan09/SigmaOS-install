@@ -1,6 +1,6 @@
 ---
 name: sigmaos-install-maintenance
-description: Maintain SigmaOS-install (sigmaos): SigmaOS installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme
+description: "Maintain SigmaOS-install (sigmaos): SigmaOS installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme"
 ---
 
 # SigmaOS-install Maintenance & Parity Skill
