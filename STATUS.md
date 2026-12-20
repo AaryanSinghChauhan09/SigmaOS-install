@@ -25,6 +25,19 @@
 - Cross-component wiring is declared in `COMPONENT.toml` ([contract] provides/depends_on) and exercised through `tools-sigmaos.sh`.
 - Gaps and next milestones are tracked in `COMPONENT.toml` ([maturity]) and the project wiki.
 
+## Debian-edition readiness (agent guide)
+
+This is the SigmaOS-native installer (Btrfs layout, dry-run default,
+`--destructive` + `--confirm-disk` guards). On the Debian edition the
+shipping path is d-i preseed in `SigmaOS-ISO`; this component remains the
+native/fallback installer:
+
+- [ ] Support apt/dpkg-based target installs or document its scope as
+      Arch-track only to avoid agent confusion.
+- [ ] Keep `--dry-run` default and disk-confirmation guards; never weaken.
+- [ ] If ported to Debian targets: LUKS2, UEFI+BIOS detection, preseed
+      parity with `SigmaOS-installer-config` schema.
+
 ## AI agent rules for future development
 
 See `AGENTS.md` — it is the authoritative rule set (build/test gates, no-unsafe, AAA tests,
