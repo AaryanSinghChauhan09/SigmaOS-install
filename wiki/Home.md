@@ -4,7 +4,7 @@ SigmaOS installer — Btrfs layout with selectable session, bootloader, kernel, 
 
 ## Overview
 
-`SigmaOS-install` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-install` — SigmaOS installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 
