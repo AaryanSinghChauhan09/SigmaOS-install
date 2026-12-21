@@ -38,6 +38,6 @@ Part of the SigmaOS multi-repository component ecosystem.
 ## See Also
 
 - [SigmaOS-live-installer](https://github.com/AaryanSinghChauhan09/SigmaOS-live-installer) - Rust installer library
-- [SigmaOS-ISO](https://github.com/AaryanSinghChauhan09/SigmaOS-ISO) - The shipping Arch-based distribution image
+- [SigmaOS-ISO](https://github.com/AaryanSinghChauhan09/SigmaOS-ISO) - The shipping distribution images (Arch + Debian trixie tracks)
 - [SigmaOS-btrfs-subvols](https://github.com/AaryanSinghChauhan09/SigmaOS-btrfs-subvols) - Btrfs subvolume management
 - [SigmaOS-ab-boot](https://github.com/AaryanSinghChauhan09/SigmaOS-ab-boot) - A/B boot slots
