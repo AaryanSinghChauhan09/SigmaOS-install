@@ -37,7 +37,7 @@ Part of the SigmaOS multi-repository component ecosystem.
 
 ## See Also
 
-- [[SigmaOS-installer]] - Rust installer library
-- [[SigmaOS-ISO]] - The shipping Arch-based distribution image
-- [[SigmaOS-btrfs-subvols]] - Btrfs subvolume management
-- [[SigmaOS-ab-boot]] - A/B boot slots
+- [SigmaOS-live-installer](https://github.com/AaryanSinghChauhan09/SigmaOS-live-installer) - Rust installer library
+- [SigmaOS-ISO](https://github.com/AaryanSinghChauhan09/SigmaOS-ISO) - The shipping Arch-based distribution image
+- [SigmaOS-btrfs-subvols](https://github.com/AaryanSinghChauhan09/SigmaOS-btrfs-subvols) - Btrfs subvolume management
+- [SigmaOS-ab-boot](https://github.com/AaryanSinghChauhan09/SigmaOS-ab-boot) - A/B boot slots
