@@ -8,10 +8,10 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-install
 - **Description:** SigmaOS installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme
-- **Implementation:** Rust crate — 1 source file(s), ~50 LOC + shell tool(s): `sigmaos-install`
+- **Implementation:** Rust — 1 source file(s), ~50 LOC + 2 shell script(s), ~124 LOC + shell tool(s): `sigmaos-install`
 - **Language:** rust · **Maturity:** Stable
 - **Tests:** `tests/` present · **CI workflows:** 1
-- **Last commit:** docs(readme): convert wiki-style links to GitHub links; fix dead targets (2026-12-21)
+- **Last commit:** docs: describe both Arch and Debian base tracks (2026-12-21)
 - **Working tree:** clean
 
 ## Connection status
