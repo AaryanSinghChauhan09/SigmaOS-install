@@ -15,7 +15,7 @@
 
 ## Contract
 
-- Provides:  os_installation
+- Provides:  `os_installation`
 - Depends on:  
 - Interconnect hook: `tools-sigmaos.sh`
 
