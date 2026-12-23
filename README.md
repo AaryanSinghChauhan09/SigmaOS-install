@@ -35,6 +35,12 @@ bash -n sigmaos-install
 
 Part of the SigmaOS multi-repository component ecosystem.
 
+## What's next
+
+- Declared next milestone: Unattended/ZFS install profiles
+- Regression-watch: keep parity audits green, respond to fleet issues, and document behavior changes in `wiki/`.
+- Agent entry points: `AGENTS.md` (rules), `STATUS.md` (current state + fleet connections), `COMPONENT.toml` (contract), `wiki/` (full docs).
+
 ## See Also
 
 - [SigmaOS-live-installer](https://github.com/AaryanSinghChauhan09/SigmaOS-live-installer) - Rust installer library
