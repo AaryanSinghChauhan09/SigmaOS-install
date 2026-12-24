@@ -1,6 +1,6 @@
 ---
 name: sigmaos-debian-mint-parity
-description: Debian trixie and Linux Mint parity rules for SigmaOS-install (sigmaos, Rust).
+description: Debian trixie and Linux Mint parity rules for SigmaOS-install (sigmaos, Shell).
 ---
 
 # SigmaOS-install — Debian & Linux Mint Parity Skill
@@ -10,7 +10,7 @@ Apply this skill when aligning `SigmaOS-install` (`Live Image, Installer, Presee
 ## 1. Domain Parity Benchmarks (Internal Reference Only)
 
 - **Debian Benchmark:** Debian `live-build`, `mmdebstrap`, `debian-installer` `preseed.cfg`, and `trixie` suite pinning
-- **Linux Mint Benchmark:** Linux Mint `live-installer`, `mintwelcome`, `mintlocale`, and `mintstick` guided user experience
+- **Linux Mint Benchmark:** Linux Mint `live-installer`/`mintstick`, Pop!_OS `popsicle`/recovery refresh, and Bodhi minimal low-RAM live profile
 - **Contract:** `provides`: `os_installation` · `depends_on`: none
 
 ## 2. Packaging, FHS & Identity Rules
