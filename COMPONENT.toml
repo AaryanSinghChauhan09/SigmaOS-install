@@ -10,7 +10,7 @@ format = "source"
 id = "sigmaos-install"
 language = "shell"
 license = "GPL-3.0-or-later"
-description = "SigmaOS installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme"
+description = "Installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme"
 
 [component.metadata]
 category = "sigmaos"

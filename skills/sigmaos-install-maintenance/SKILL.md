@@ -13,7 +13,7 @@ Use this skill whenever modifying `SigmaOS-install` code, tests, manifests, or d
 |-------|-------|
 | **Name** | `SigmaOS-install` |
 | **Kebab** | `install` |
-| **Description** | SigmaOS installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme |
+| **Description** | Installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme |
 | **Version** | 1.0.0 |
 | **Kind** | system_service |
 | **Category** | Utilities |

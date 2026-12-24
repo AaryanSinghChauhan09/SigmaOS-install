@@ -1,6 +1,6 @@
 # SigmaOS-install Component Wiki
 
-SigmaOS installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme
+Installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme
 
 ## Overview
 

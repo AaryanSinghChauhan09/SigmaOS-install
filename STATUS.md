@@ -3,7 +3,7 @@
 ## Component
 
 - **Name:** sigmaos-install
-- **Description:** SigmaOS installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme
+- **Description:** Installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme
 - **Manifest:** `COMPONENT.toml`
 - **Agent rules:** `AGENTS.md`
 

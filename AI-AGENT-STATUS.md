@@ -7,7 +7,7 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 ## Current working status
 
 - **Component:** SigmaOS-install
-- **Description:** SigmaOS installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme
+- **Description:** Installer — Btrfs layout with selectable session, bootloader, kernel, display manager, and theme
 - **Implementation:** 2 shell script(s), ~124 LOC + shell tool(s): `sigmaos-install`
 - **Language:** shell · **Maturity:** Stable
 - **Tests:** `tests/` present · **CI workflows:** 1
